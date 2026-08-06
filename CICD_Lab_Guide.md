@@ -29,6 +29,8 @@ Two pipelines run at **different speeds**. Keeping them separate is the whole ga
                           EKS: new pods up -> old drain -> Service(ELB) -> users
 ```
 
+![CI/CD flow](/Users/surendrapolla/Desktop/hello-ecr-cicd/diagrams/cicd_flow.png){width=100%}
+
 The key trick: the image is tagged with the **git commit SHA** (immutable), not `latest`.
 That one tag ties *this code* to *this image* to *this deployment* — and makes rollback trivial.
 
@@ -114,7 +116,9 @@ Confirm the files show up on GitHub. This repo URL is what Jenkins will watch.
 
 ## 4. Provision infrastructure with Terraform (run once)
 
-This builds the ECR repo, a VPC, and the EKS cluster with 2 worker nodes.
+This builds the ECR repo, a VPC, and the EKS cluster with 2 worker nodes — the architecture below:
+
+![EKS architecture](/Users/surendrapolla/Desktop/hello-ecr-cicd/diagrams/eks_arch.png){width=54%}
 
 ```
 cd ~/Desktop/hello-ecr-cicd/infra
@@ -202,34 +206,65 @@ Go to `http://localhost:8080` → paste password → **Install suggested plugins
 
 ## 7. Configure Jenkins: plugins, AWS credentials, EKS access
 
-**7a. Extra plugins.** *Manage Jenkins → Plugins → Available* — install then restart:
+> **First — how to read the placeholders.** Anything in `<angle brackets>` means *"replace this
+> with your own value."* Here is every placeholder in this lab and how to get its real value:
+>
+> | Placeholder | What it is | Get the real value with |
+> |---|---|---|
+> | `<YOUR_USERNAME>` | your GitHub username | your GitHub profile URL |
+> | `<jenkins-user>` | the **IAM user** Jenkins signs in as | `aws iam get-user --query User.UserName --output text` |
+> | `$JENKINS_ARN` | that IAM user's full **ARN** | `aws sts get-caller-identity --query Arn --output text` |
+>
+> **The simple path (do this):** let Jenkins use the **same IAM user you already run `aws` and
+> Terraform with**. Because that user *created* the cluster, it is **already a cluster admin** —
+> so you can **skip 7c entirely**. You only need 7c if Jenkins uses a *different* IAM user.
+
+**7a. Install extra plugins.** *Manage Jenkins → Plugins → Available* — install, then restart:
 
 - **Docker Pipeline**
-- **Pipeline: AWS Steps** and **CloudBees AWS Credentials** (provides the AWS credential type)
-- **GitHub** (usually already installed with the suggested set)
+- **Pipeline: AWS Steps** + **CloudBees AWS Credentials** (this adds the "AWS Credentials" type)
+- **GitHub** (usually already there from the suggested set)
 
-**7b. Add AWS credentials.** *Manage Jenkins → Credentials → System → Global → Add Credentials*:
-
-- Kind: **AWS Credentials**
-- ID: **`aws-creds`**  ← must match the `credentialsId` in the Jenkinsfile
-- Access Key ID / Secret: an IAM user's keys with ECR push + EKS permissions
-  (simplest for the lab: the **same** IAM user you ran Terraform as).
-
-> Production-grade alternative: run Jenkins on an EC2/EKS with an **IAM role** and skip
-> static keys entirely.
-
-**7c. Give the Jenkins identity access *inside* the cluster.** Having AWS keys is not enough —
-the IAM principal must be mapped in EKS or `kubectl` returns `Forbidden`.
-If Jenkins uses the same IAM user that created the cluster, it already has admin (we set
-`enable_cluster_creator_admin_permissions = true`). Otherwise add an access entry:
+**7b. Give Jenkins an AWS identity.** Jenkins needs AWS keys to push to ECR and deploy to EKS.
+Reuse the IAM user already configured on your Mac — first confirm who that is, then make a key
+for it:
 
 ```
-JENKINS_ARN=arn:aws:iam::623577190665:user/<jenkins-user>
+aws sts get-caller-identity      # shows the Account and the IAM user ARN you are using now
+aws iam create-access-key        # creates a key for THAT user -> copy AccessKeyId + SecretAccessKey
+```
+
+*(No `--user-name` needed — `create-access-key` defaults to you. If you still have the keys from
+`aws configure`, just reuse those. IAM allows max 2 keys per user.)*
+
+Now add them in Jenkins → *Manage Jenkins → Credentials → System → Global credentials → Add
+Credentials*:
+
+- **Kind:** AWS Credentials
+- **ID:** `aws-creds`   ← must **exactly** match `credentialsId` in the `Jenkinsfile`
+- **Access Key ID / Secret Access Key:** paste the two values from above
+
+> Production alternative: run Jenkins on EC2/EKS with an **IAM role** — no static keys at all.
+
+**7c. (Skip this if you used your own admin user in 7b.)** Only needed when Jenkins signs in as a
+*different* IAM user. AWS keys alone are not enough — Kubernetes keeps its **own** permission
+list, so the user must also be **mapped into the cluster**, or `kubectl` fails with
+`You must be logged in to the server (Forbidden)`. Map it:
+
+```
+# Grab the ARN of the user Jenkins uses (run while configured as that user):
+JENKINS_ARN=$(aws sts get-caller-identity --query Arn --output text)
+echo $JENKINS_ARN          # sanity-check it looks like arn:aws:iam::623577190665:user/...
+
 aws eks create-access-entry --cluster-name demo-eks --region us-west-2 --principal-arn $JENKINS_ARN
 aws eks associate-access-policy --cluster-name demo-eks --region us-west-2 \
   --principal-arn $JENKINS_ARN --access-scope type=cluster \
   --policy-arn arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy
 ```
+
+> **The two-grants mental model:** AWS keys (7b) let Jenkins call the **AWS API** — e.g. push to
+> ECR. The **access entry** (7c) adds that same IAM user to **Kubernetes' own** access list so
+> `kubectl` works. Different systems, two separate grants.
 
 ### 7d. Add two cluster users — one read-only, one cluster-admin
 
