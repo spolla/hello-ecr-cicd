@@ -1,0 +1,11 @@
+# Terraform
+infra/.terraform/
+infra/.terraform.lock.hcl
+*.tfstate
+*.tfstate.*
+crash.log
+*.tfvars
+
+# OS / editor
+.DS_Store
+*.swp

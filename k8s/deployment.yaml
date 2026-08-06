@@ -1,0 +1,39 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hello-ecr
+  labels:
+    app: hello-ecr
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: hello-ecr
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0        # zero-downtime: never drop below desired count
+  template:
+    metadata:
+      labels:
+        app: hello-ecr
+    spec:
+      containers:
+        - name: web
+          image: IMAGE_PLACEHOLDER   # Jenkins replaces this per build (git SHA tag)
+          envFrom:                   # inject ConfigMap + Secret as env vars
+            - configMapRef:
+                name: hello-config
+                optional: true       # 'optional' = pod still starts if they don't exist yet
+            - secretRef:
+                name: hello-secret
+                optional: true
+          ports:
+            - containerPort: 80
+          readinessProbe:            # don't send traffic until nginx answers
+            httpGet:
+              path: /
+              port: 80
+            initialDelaySeconds: 3
+            periodSeconds: 5
